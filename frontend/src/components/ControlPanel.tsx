@@ -43,6 +43,66 @@ import {
   BarChart2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { Dropdown, type DropdownGroup, type DropdownOption } from './Dropdown';
+
+const ALGORITHM_GROUPS: DropdownGroup[] = [
+  {
+    label: 'Traversals',
+    options: [
+      { value: 'bfs', label: 'Breadth-First Search (BFS)' },
+      { value: 'dfs', label: 'Depth-First Search (DFS)' },
+    ],
+  },
+  {
+    label: 'Shortest Paths',
+    options: [
+      { value: 'dijkstra', label: 'Dijkstra (Weighted)' },
+      { value: 'astar', label: 'A* Pathfinding' },
+      { value: 'bellmanford', label: 'Bellman-Ford' },
+      { value: 'floydwarshall', label: 'Floyd-Warshall' },
+      { value: 'lee', label: 'Lee Grid Pathfinding' },
+    ],
+  },
+  {
+    label: 'Minimum Spanning Trees',
+    options: [
+      { value: 'prim', label: "Prim's Algorithm" },
+      { value: 'kruskal', label: "Kruskal's Algorithm" },
+    ],
+  },
+  {
+    label: 'Advanced Operations',
+    options: [
+      { value: 'topological', label: 'Topological Sort' },
+      { value: 'scc', label: 'Strongly Connected (Tarjan)' },
+      { value: 'bipartite', label: 'Bipartite Checking' },
+      { value: 'maxflow', label: 'Max Flow (Edmonds-Karp)' },
+    ],
+  },
+  {
+    label: 'Metaheuristic Optimizers',
+    options: [
+      { value: 'aco', label: 'Ant Colony Optimization (ACO)' },
+      { value: 'genetic', label: 'Genetic Algorithm (GA)' },
+      { value: 'sa', label: 'Simulated Annealing (SA)' },
+    ],
+  },
+];
+
+const NODE_TYPE_OPTIONS: DropdownOption[] = [
+  { value: 'intersection', label: 'Road Intersection' },
+  { value: 'power_station', label: 'Power Grid Station' },
+  { value: 'water_source', label: 'Water Substation' },
+  { value: 'hospital', label: 'Emergency Center' },
+  { value: 'station', label: 'Railway / Metro Hub' },
+];
+
+const EDGE_TYPE_OPTIONS: DropdownOption[] = [
+  { value: 'road', label: 'Road Link' },
+  { value: 'power_line', label: 'Power Grid Line' },
+  { value: 'water_pipe', label: 'Water Pipe Channel' },
+  { value: 'railway', label: 'Railway Track' },
+];
 
 export const ControlPanel: React.FC = () => {
   const dispatch = useAppDispatch();
@@ -265,16 +325,18 @@ export const ControlPanel: React.FC = () => {
         </label>
         
         <div className="flex gap-2">
-          <select
-            className="flex-1 text-xs bg-slate-50/50 dark:bg-dark-800/45 border border-slate-200 dark:border-dark-700/80 rounded-xl p-2.5 font-semibold focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
-            value={workspace.activeCityId || ''}
-            onChange={(e) => e.target.value && dispatch(fetchCityData(parseInt(e.target.value)))}
-          >
-            <option value="" disabled>Select City Graph...</option>
-            {workspace.cities.map((city) => (
-              <option key={city.id} value={city.id}>{city.name}</option>
-            ))}
-          </select>
+          <Dropdown
+            variant="field"
+            ariaLabel="Workspace city"
+            className="flex-1"
+            value={workspace.activeCityId ? String(workspace.activeCityId) : ''}
+            onChange={(val) => val && dispatch(fetchCityData(parseInt(val)))}
+            placeholder="Select City Graph..."
+            options={workspace.cities.map((city) => ({
+              value: String(city.id),
+              label: city.name,
+            }))}
+          />
         </div>
 
         {/* Create City inline */}
@@ -351,76 +413,55 @@ export const ControlPanel: React.FC = () => {
                     <div className="p-3.5 pt-0 space-y-3 border-t border-slate-100 dark:border-dark-800/30">
                       <div className="flex flex-col gap-1 mt-1">
                         <label className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">Select Algorithm</label>
-                        <select
-                          className="clay-input py-2"
+                        <Dropdown
+                          variant="field"
+                          ariaLabel="Select algorithm"
                           value={simulator.algorithm}
-                          onChange={(e) => dispatch(setAlgorithm(e.target.value))}
-                        >
-                          <optgroup label="Traversals">
-                            <option value="bfs">Breadth-First Search (BFS)</option>
-                            <option value="dfs">Depth-First Search (DFS)</option>
-                          </optgroup>
-                          <optgroup label="Shortest Paths">
-                            <option value="dijkstra">Dijkstra (Weighted)</option>
-                            <option value="astar">A* Pathfinding</option>
-                            <option value="bellmanford">Bellman-Ford</option>
-                            <option value="floydwarshall">Floyd-Warshall</option>
-                            <option value="lee">Lee Grid Pathfinding</option>
-                          </optgroup>
-                          <optgroup label="Minimum Spanning Trees">
-                            <option value="prim">Prim's Algorithm</option>
-                            <option value="kruskal">Kruskal's Algorithm</option>
-                          </optgroup>
-                          <optgroup label="Advanced Operations">
-                            <option value="topological">Topological Sort</option>
-                            <option value="scc">Strongly Connected (Tarjan)</option>
-                            <option value="bipartite">Bipartite Checking</option>
-                            <option value="maxflow">Max Flow (Edmonds-Karp)</option>
-                          </optgroup>
-                          <optgroup label="Metaheuristic Optimizers">
-                            <option value="aco">Ant Colony Optimization (ACO)</option>
-                            <option value="genetic">Genetic Algorithm (GA)</option>
-                            <option value="sa">Simulated Annealing (SA)</option>
-                          </optgroup>
-                        </select>
+                          onChange={(val) => dispatch(setAlgorithm(val))}
+                          groups={ALGORITHM_GROUPS}
+                        />
                       </div>
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <div className="flex flex-col gap-1">
                           <label className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">Start Node</label>
-                          <select
-                            className="clay-input py-2"
+                          <Dropdown
+                            variant="field"
+                            ariaLabel="Start node"
                             value={simulator.startNode}
-                            onChange={(e) => dispatch(setStartNode(e.target.value))}
-                          >
-                            <option value="">(Click canvas)</option>
-                            {workspace.nodes.map((n) => (
-                              <option key={n.id} value={n.id}>{n.name}</option>
-                            ))}
-                          </select>
+                            onChange={(val) => dispatch(setStartNode(val))}
+                            placeholder="(Click canvas)"
+                            options={workspace.nodes.map((n) => ({
+                              value: n.id,
+                              label: n.name,
+                              hint: n.id,
+                            }))}
+                          />
                         </div>
                         <div className="flex flex-col gap-1">
                           <label className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">Target Node</label>
-                          <select
-                            className="clay-input py-2"
+                          <Dropdown
+                            variant="field"
+                            ariaLabel="Target node"
                             value={simulator.endNode}
-                            onChange={(e) => dispatch(setEndNode(e.target.value))}
+                            onChange={(val) => dispatch(setEndNode(val))}
                             disabled={['kruskal', 'topological', 'scc', 'bipartite'].includes(simulator.algorithm)}
-                          >
-                            <option value="">(Click canvas)</option>
-                            {workspace.nodes.map((n) => (
-                              <option key={n.id} value={n.id}>{n.name}</option>
-                            ))}
-                          </select>
+                            placeholder="(Click canvas)"
+                            options={workspace.nodes.map((n) => ({
+                              value: n.id,
+                              label: n.name,
+                              hint: n.id,
+                            }))}
+                          />
                         </div>
                       </div>
 
                       <button
                         type="button"
                         onClick={handleRunAlgorithm}
-                        className="w-full clay-btn-primary py-2.5"
+                        className="w-full clay-btn-primary py-2.5 gap-2"
                       >
-                        <Play className="w-3.5 h-3.5 fill-white" /> Compute in C++
+                        <Play className="w-3.5 h-3.5 fill-current" /> <span>Compute in C++</span>
                       </button>
 
                       <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 px-1 pt-0.5">
@@ -482,9 +523,9 @@ export const ControlPanel: React.FC = () => {
                   {simulator.isRunning && !simulator.isPaused ? (
                     <button
                       onClick={() => dispatch(pauseSimulation())}
-                      className="flex-[2] clay-btn-primary py-2"
+                      className="flex-[2] clay-btn-primary py-2 gap-1.5"
                     >
-                      <Pause className="w-3.5 h-3.5 fill-white" /> Pause
+                      <Pause className="w-3.5 h-3.5 fill-current" /> <span>Pause</span>
                     </button>
                   ) : (
                     <button
@@ -495,9 +536,9 @@ export const ControlPanel: React.FC = () => {
                           dispatch(resumeSimulation());
                         }
                       }}
-                      className="flex-[2] clay-btn-primary py-2"
+                      className="flex-[2] clay-btn-primary py-2 gap-1.5"
                     >
-                      <Play className="w-3.5 h-3.5 fill-white" /> Play
+                      <Play className="w-3.5 h-3.5 fill-current" /> <span>Play</span>
                     </button>
                   )}
 
@@ -593,17 +634,13 @@ export const ControlPanel: React.FC = () => {
 
                       <div className="flex flex-col gap-1">
                         <label className="text-[9px] uppercase font-extrabold text-slate-400 dark:text-slate-500">Type</label>
-                        <select
-                          className="clay-input"
+                        <Dropdown
+                          variant="field"
+                          ariaLabel="Node type"
                           value={nodeType}
-                          onChange={(e) => setNodeType(e.target.value)}
-                        >
-                          <option value="intersection">Road Intersection</option>
-                          <option value="power_station">Power Grid Station</option>
-                          <option value="water_source">Water Substation</option>
-                          <option value="hospital">Emergency Center</option>
-                          <option value="station">Railway/Metro Hub</option>
-                        </select>
+                          onChange={(val) => setNodeType(val)}
+                          options={NODE_TYPE_OPTIONS}
+                        />
                       </div>
 
                       <div className="grid grid-cols-2 gap-2.5">
@@ -668,29 +705,31 @@ export const ControlPanel: React.FC = () => {
                       <div className="grid grid-cols-2 gap-2.5">
                         <div className="flex flex-col gap-1">
                           <label className="text-[9px] uppercase font-extrabold text-slate-400 dark:text-slate-500">Source ID</label>
-                          <select
-                            className="clay-input"
+                          <Dropdown
+                            variant="field"
+                            ariaLabel="Edge source"
                             value={edgeSource}
-                            onChange={(e) => setEdgeSource(e.target.value)}
-                          >
-                            <option value="">Select...</option>
-                            {workspace.nodes.map((n) => (
-                              <option key={n.id} value={n.id}>{n.id} ({n.name})</option>
-                            ))}
-                          </select>
+                            onChange={(val) => setEdgeSource(val)}
+                            placeholder="Select..."
+                            options={workspace.nodes.map((n) => ({
+                              value: n.id,
+                              label: `${n.id} (${n.name})`,
+                            }))}
+                          />
                         </div>
                         <div className="flex flex-col gap-1">
                           <label className="text-[9px] uppercase font-extrabold text-slate-400 dark:text-slate-500">Dest ID</label>
-                          <select
-                            className="clay-input"
+                          <Dropdown
+                            variant="field"
+                            ariaLabel="Edge destination"
                             value={edgeDest}
-                            onChange={(e) => setEdgeDest(e.target.value)}
-                          >
-                            <option value="">Select...</option>
-                            {workspace.nodes.map((n) => (
-                              <option key={n.id} value={n.id}>{n.id} ({n.name})</option>
-                            ))}
-                          </select>
+                            onChange={(val) => setEdgeDest(val)}
+                            placeholder="Select..."
+                            options={workspace.nodes.map((n) => ({
+                              value: n.id,
+                              label: `${n.id} (${n.name})`,
+                            }))}
+                          />
                         </div>
                       </div>
 
@@ -707,16 +746,13 @@ export const ControlPanel: React.FC = () => {
                         </div>
                         <div className="flex flex-col gap-1">
                           <label className="text-[9px] uppercase font-extrabold text-slate-400 dark:text-slate-500">Link Type</label>
-                          <select
-                            className="clay-input"
+                          <Dropdown
+                            variant="field"
+                            ariaLabel="Link type"
                             value={edgeType}
-                            onChange={(e) => setEdgeType(e.target.value)}
-                          >
-                            <option value="road">Road link</option>
-                            <option value="power_line">Power grid line</option>
-                            <option value="water_pipe">Water pipe channel</option>
-                            <option value="railway">Railway track</option>
-                          </select>
+                            onChange={(val) => setEdgeType(val)}
+                            options={EDGE_TYPE_OPTIONS}
+                          />
                         </div>
                       </div>
 
