@@ -37,3 +37,4 @@ describe('algorithmDetails registry', () => {
     expect(registeredKeys).toContain('genetic');
   });
 });
+
