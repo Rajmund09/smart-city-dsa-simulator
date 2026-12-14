@@ -1,117 +1,220 @@
-import React, { useCallback, useMemo, useEffect, useRef } from 'react';
-import ReactFlow, {
-  Background,
-  Controls,
-  MiniMap,
-  useNodesState,
-  useEdgesState,
-  MarkerType,
-  Handle,
-  Position,
-  type Node,
-  type Edge,
-  type Connection,
-} from 'reactflow';
-import 'reactflow/dist/style.css';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import type { StyleSpecification } from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { useAppSelector, useAppDispatch } from '../store/store';
-import {
-  selectNode,
-  selectEdge,
-  addNodeDb,
-  addEdgeDb,
-  deleteNodeDb,
-} from '../store/workspaceSlice';
+import { selectNode, addNodeDb, deleteNodeDb } from '../store/workspaceSlice';
 import { setStartNode, setEndNode } from '../store/simulatorSlice';
-import { Zap, Droplet, Activity, MapPin, Train, Cpu } from 'lucide-react';
-import AnimatedFlowEdge from './AnimatedFlowEdge';
+import { Cpu } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CanvasLegend } from './CanvasLegend';
 import { playTechBlip, playSuccessChime } from '../utils/audio';
 
-// Reference center GPS coordinate for scaling: Manhattan, NY (approx)
-const CENTER_LAT = 40.7128;
-const CENTER_LNG = -74.0060;
-const METERS_PER_DEGREE_LAT = 111000;
-const METERS_PER_DEGREE_LNG = 111000 * Math.cos((CENTER_LAT * Math.PI) / 180);
+type MapLayerMode = 'satellite' | 'hybrid3d' | 'streets';
 
-// Helper functions to convert between GPS coordinates and Canvas pixels (1px = 1m)
-const latLngToXY = (lat: number, lng: number) => {
-  const x = (lng - CENTER_LNG) * METERS_PER_DEGREE_LNG;
-  const y = (CENTER_LAT - lat) * METERS_PER_DEGREE_LAT; // invert Y since canvas goes down
-  return { x, y };
+// Build zero-API-key MapLibre styles (Esri World Imagery Satellite, OpenFreeMap 3D, Carto Streets)
+const getMapStyle = (mode: MapLayerMode, isDark: boolean): StyleSpecification | string => {
+  if (mode === 'satellite') {
+    return {
+      version: 8,
+      sources: {
+        'esri-satellite': {
+          type: 'raster',
+          tiles: [
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          ],
+          tileSize: 256,
+          maxzoom: 19,
+        },
+        'esri-labels': {
+          type: 'raster',
+          tiles: [
+            'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          ],
+          tileSize: 256,
+          maxzoom: 19,
+        },
+      },
+      layers: [
+        {
+          id: 'satellite-base',
+          type: 'raster',
+          source: 'esri-satellite',
+          paint: {
+            'raster-contrast': 0.08,
+            'raster-saturation': 0.06,
+            'raster-brightness-max': isDark ? 0.92 : 1,
+          },
+        },
+        {
+          id: 'satellite-labels',
+          type: 'raster',
+          source: 'esri-labels',
+          paint: { 'raster-opacity': 0.85 },
+        },
+      ],
+    };
+  }
+
+  if (mode === 'hybrid3d') {
+    // Verified zero-API-key Google Earth 3D style: Esri World Imagery satellite ground + real OpenFreeMap 3D buildings
+    return {
+      version: 8,
+      sources: {
+        'esri-sat-3d': {
+          type: 'raster',
+          tiles: [
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          ],
+          tileSize: 256,
+          maxzoom: 19,
+        },
+        openmaptiles: {
+          type: 'vector',
+          url: 'https://tiles.openfreemap.org/planet',
+        },
+      },
+      layers: [
+        {
+          id: 'city-base-bg',
+          type: 'background',
+          paint: {
+            'background-color': '#101B18',
+          },
+        },
+        {
+          id: 'city-sat-raster',
+          type: 'raster',
+          source: 'esri-sat-3d',
+          paint: {
+            'raster-contrast': 0.1,
+            'raster-brightness-max': isDark ? 0.78 : 0.94,
+            'raster-saturation': -0.05,
+          },
+        },
+        {
+          id: 'city-3d-buildings',
+          source: 'openmaptiles',
+          'source-layer': 'building',
+          type: 'fill-extrusion',
+          minzoom: 12,
+          paint: {
+            // Height-graded architectural 3D building extrusions (slate-teal -> sage -> pearl)
+            'fill-extrusion-color': [
+              'interpolate',
+              ['linear'],
+              ['coalesce', ['get', 'render_height'], 12],
+              0,
+              isDark ? '#1D2F2D' : '#CAD9D5',
+              30,
+              isDark ? '#2E4E4A' : '#A4C1BA',
+              90,
+              isDark ? '#49746E' : '#7FA99F',
+              180,
+              isDark ? '#78A89B' : '#5E8C82',
+            ],
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 14],
+            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+            'fill-extrusion-opacity': 0.82,
+          },
+        },
+      ],
+    };
+  }
+
+  // Verified zero-API-key Esri street basemap (Dark Gray Base / World Street Map)
+  const streetTiles = isDark
+    ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+    : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+
+  return {
+    version: 8,
+    sources: {
+      'esri-streets': {
+        type: 'raster',
+        tiles: [streetTiles],
+        tileSize: 256,
+        maxzoom: 16,
+      },
+      'esri-street-labels': {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 16,
+      },
+    },
+    layers: [
+      {
+        id: 'streets-base',
+        type: 'raster',
+        source: 'esri-streets',
+      },
+      ...(isDark
+        ? [
+            {
+              id: 'streets-labels',
+              type: 'raster' as const,
+              source: 'esri-street-labels',
+              paint: { 'raster-opacity': 0.9 },
+            },
+          ]
+        : []),
+    ],
+  };
 };
 
-const xyToLatLng = (x: number, y: number) => {
-  const lat = CENTER_LAT - y / METERS_PER_DEGREE_LAT;
-  const lng = CENTER_LNG + x / METERS_PER_DEGREE_LNG;
-  return { lat, lng };
-};
-
-// Custom Node Renderer
-const CustomNodeComponent = ({ data, selected }: { data: { label: string, type: string, isPath: boolean, isActive: boolean, isVisited: boolean, isQueue: boolean }; selected: boolean }) => {
-  const icon = useMemo(() => {
-    switch (data.type) {
-      case 'power_station':
-        return <Zap className="w-5 h-5 text-amber-500 fill-amber-500/20" />;
-      case 'water_source':
-        return <Droplet className="w-5 h-5 text-blue-500 fill-blue-500/20" />;
-      case 'hospital':
-        return <Activity className="w-5 h-5 text-rose-500" />;
-      case 'station':
-        return <Train className="w-5 h-5 text-emerald-500" />;
-      default:
-        return <MapPin className="w-5 h-5 text-slate-500 dark:text-slate-400" />;
-    }
-  }, [data.type]);
-
-  const stateClass = useMemo(() => {
-    if (data.isPath) return 'border-emerald-500 ring-4 ring-emerald-500/35 bg-emerald-50 dark:bg-emerald-950/40 shadow-emerald-500/20 dark:shadow-emerald-500/10';
-    if (data.isActive) return 'border-sky-500 ring-4 ring-sky-500/40 bg-sky-50 dark:bg-sky-950/40 scale-110 shadow-sky-500/20 dark:shadow-sky-500/10 node-pulse-slow';
-    if (data.isVisited) return 'border-indigo-400 ring-2 ring-indigo-400/25 bg-indigo-50/50 dark:bg-indigo-950/20';
-    if (data.isQueue) return 'border-amber-400 border-dashed bg-amber-50/20';
-    return 'border-slate-200 dark:border-dark-700/80 bg-white/95 dark:bg-dark-850/95';
-  }, [data.isPath, data.isActive, data.isVisited, data.isQueue]);
-
-  return (
-    <motion.div
-      initial={{ scale: 0.3, opacity: 0 }}
-      animate={{ scale: 1, opacity: 1 }}
-      whileHover={{ scale: 1.12 }}
-      transition={{ type: 'spring', stiffness: 400, damping: 20 }}
-      className="flex flex-col items-center select-none relative cursor-pointer"
-    >
-      {/* Ripple ring for active algorithm node */}
-      {data.isActive && (
-        <div className="absolute top-0 w-10 h-10 bg-sky-500/20 rounded-full node-ripple -z-10" />
-      )}
-      
-      {/* Badge indicator on top right */}
-      {data.isPath && (
-        <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 z-20">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-          <span className="relative inline-flex rounded-full h-4 w-4 bg-emerald-500 text-[8px] text-white font-extrabold items-center justify-center shadow">★</span>
-        </span>
-      )}
-      
-      <div
-        className={`w-10 h-10 rounded-full flex items-center justify-center border-2 shadow-md transition-all duration-300 ${stateClass} ${
-          selected ? 'border-brand-500 ring-4 ring-brand-500/25 scale-105' : ''
-        }`}
-      >
-        {icon}
-      </div>
-      <div className="mt-1.5 px-2.5 py-0.5 rounded-lg text-[9px] font-extrabold uppercase tracking-widest bg-slate-900/90 text-slate-100 dark:bg-dark-900/95 dark:text-slate-200 border border-slate-700/40 shadow-md max-w-[120px] truncate">
-        {data.label}
-      </div>
-      <Handle type="target" position={Position.Top} className="w-1 h-1 opacity-0" />
-      <Handle type="source" position={Position.Bottom} className="w-1 h-1 opacity-0" />
-    </motion.div>
-  );
+// Facility icon SVG strings for crisp native MapLibre markers
+const getFacilityVisual = (type: string) => {
+  switch (type) {
+    case 'power_station':
+      return {
+        bg: '#FAF3E3',
+        border: '#D4A857',
+        color: '#8C6821',
+        dot: '#D4A857',
+        svg: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+      };
+    case 'water_source':
+      return {
+        bg: '#E9F2F5',
+        border: '#528294',
+        color: '#2F6173',
+        dot: '#528294',
+        svg: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
+      };
+    case 'hospital':
+      return {
+        bg: '#F8ECEF',
+        border: '#C46E7D',
+        color: '#9E3E4F',
+        dot: '#C46E7D',
+        svg: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+      };
+    case 'station':
+      return {
+        bg: '#EBF2EE',
+        border: '#5F8D7E',
+        color: '#3A6A5B',
+        dot: '#5F8D7E',
+        svg: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="3" rx="2"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m18 22-2-3"/></svg>`,
+      };
+    default:
+      return {
+        bg: '#F7F3EC',
+        border: '#A99C8C',
+        color: '#5C5349',
+        dot: '#8C8175',
+        svg: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`,
+      };
+  }
 };
 
 export const GraphWorkspace: React.FC = () => {
   const dispatch = useAppDispatch();
-  const { nodes: wsNodes, edges: wsEdges, activeCityId, selectedNodeId } = useAppSelector((state) => state.workspace);
+  const { nodes: wsNodes, edges: wsEdges, activeCityId, activeCityName, selectedNodeId } =
+    useAppSelector((state) => state.workspace);
   const {
     isRunning,
     steps,
@@ -123,240 +226,588 @@ export const GraphWorkspace: React.FC = () => {
     algorithm,
   } = useAppSelector((state) => state.simulator);
 
-  const [rfNodes, setRfNodes, onNodesChange] = useNodesState([]);
-  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState([]);
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const markersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+  const styleReadyRef = useRef(false);
+  const lastFittedCityRef = useRef<number | null>(null);
+  const animFrameRef = useRef<number | null>(null);
 
-  const nodeTypes = useMemo(() => ({ cityNode: CustomNodeComponent }), []);
-  const edgeTypes = useMemo(() => ({ animatedPath: AnimatedFlowEdge }), []);
+  const [layerMode, setLayerMode] = useState<MapLayerMode>('satellite');
+  const [is3D, setIs3D] = useState(true);
+  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'));
+
+  // Observe dark/light class changes on <html>
+  useEffect(() => {
+    const observer = new MutationObserver(() => {
+      setIsDark(document.documentElement.classList.contains('dark'));
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
 
   const activeStep = isRunning && steps[currentStepIndex] ? steps[currentStepIndex] : null;
-  const activeEdgeSrc = activeStep && (activeStep.type === 'examine_edge' || activeStep.type === 'update_distance' || activeStep.type === 'relax_edge' || activeStep.type === 'mst_add' || activeStep.type === 'flow_update') ? activeStep.sourceId : '';
-  const activeEdgeDest = activeStep && (activeStep.type === 'examine_edge' || activeStep.type === 'update_distance' || activeStep.type === 'relax_edge' || activeStep.type === 'mst_add' || activeStep.type === 'flow_update') ? activeStep.targetId : '';
+  const activeEdgeSrc =
+    activeStep &&
+    ['examine_edge', 'update_distance', 'relax_edge', 'mst_add', 'flow_update'].includes(
+      activeStep.type
+    )
+      ? activeStep.sourceId
+      : '';
+  const activeEdgeDest =
+    activeStep &&
+    ['examine_edge', 'update_distance', 'relax_edge', 'mst_add', 'flow_update'].includes(
+      activeStep.type
+    )
+      ? activeStep.targetId
+      : '';
 
-  // Sync sound effect with step progression
+  // Sound sync during algorithm playback
   const prevStepRef = useRef(currentStepIndex);
   useEffect(() => {
     if (currentStepIndex !== prevStepRef.current) {
-      if (activeEdgeSrc && activeEdgeDest) {
-        playTechBlip();
-      }
+      if (activeEdgeSrc && activeEdgeDest) playTechBlip();
       prevStepRef.current = currentStepIndex;
     }
   }, [currentStepIndex, activeEdgeSrc, activeEdgeDest]);
 
-  // Sync success sound when final path is found
-  const prevPathLengthRef = useRef(0);
+  // Success chime when optimal path is resolved
+  const prevPathLenRef = useRef(0);
   useEffect(() => {
-    if (finalPath.length > 0 && prevPathLengthRef.current === 0) {
-      playSuccessChime();
-    }
-    prevPathLengthRef.current = finalPath.length;
+    if (finalPath.length > 0 && prevPathLenRef.current === 0) playSuccessChime();
+    prevPathLenRef.current = finalPath.length;
   }, [finalPath.length]);
 
-  // Sync workspace nodes/edges with React Flow states
-  useEffect(() => {
-    // Determine algorithm execution highlights
+  // Compute visited/queue sets and exact consecutive final-path pairs
+  const graphOverlayState = useMemo(() => {
     const visitedSet = new Set<string>();
     const queueSet = new Set<string>();
     let activeNodeId = '';
-    let activeEdgeSrc = '';
-    let activeEdgeDest = '';
 
     if (activeStep) {
       if (activeStep.type === 'visit_node') {
         activeNodeId = activeStep.nodeId;
-      } else if (activeStep.type === 'examine_edge' || activeStep.type === 'update_distance' || activeStep.type === 'relax_edge' || activeStep.type === 'mst_add' || activeStep.type === 'flow_update') {
+      } else if (
+        ['examine_edge', 'update_distance', 'relax_edge', 'mst_add', 'flow_update'].includes(
+          activeStep.type
+        )
+      ) {
         activeNodeId = activeStep.nodeId;
-        activeEdgeSrc = activeStep.sourceId;
-        activeEdgeDest = activeStep.targetId;
       }
       activeStep.visited.forEach((id) => visitedSet.add(id));
       activeStep.queueState.forEach((id) => queueSet.add(id));
     }
 
     const pathSet = new Set(finalPath);
+    const pathEdgePairs = new Set<string>();
+    for (let i = 0; i < finalPath.length - 1; i++) {
+      pathEdgePairs.add(`${finalPath[i]}->${finalPath[i + 1]}`);
+      pathEdgePairs.add(`${finalPath[i + 1]}->${finalPath[i]}`);
+    }
 
-    // Map workspace nodes to React Flow nodes
-    const mappedNodes: Node[] = wsNodes.map((n) => {
-      const pos = latLngToXY(n.latitude, n.longitude);
-      const isPath = pathSet.has(n.id);
-      const isActive = activeNodeId === n.id;
-      const isVisited = visitedSet.has(n.id);
-      const isQueue = queueSet.has(n.id);
+    return { visitedSet, queueSet, activeNodeId, pathSet, pathEdgePairs };
+  }, [activeStep, finalPath]);
 
-      return {
-        id: n.id,
-        type: 'cityNode',
-        position: pos,
-        data: {
-          label: n.name,
-          type: n.type,
-          isPath,
-          isActive,
-          isVisited,
-          isQueue,
+  // GeoJSON data helper for all edges & weight labels
+  const buildEdgeGeoJSON = useCallback(() => {
+    const nodeMap = new Map(wsNodes.map((n) => [n.id, n]));
+    const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+    const labelFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+
+    wsEdges.forEach((e) => {
+      const src = nodeMap.get(e.source);
+      const dst = nodeMap.get(e.destination);
+      if (!src || !dst) return;
+
+      const isPath = graphOverlayState.pathEdgePairs.has(`${e.source}->${e.destination}`);
+      const isActive =
+        (activeEdgeSrc === e.source && activeEdgeDest === e.destination) ||
+        (activeEdgeSrc === e.destination && activeEdgeDest === e.source);
+      const isVisited =
+        graphOverlayState.visitedSet.has(e.source) && graphOverlayState.visitedSet.has(e.destination);
+
+      const status = isPath ? 'path' : isActive ? 'active' : isVisited ? 'visited' : 'idle';
+
+      features.push({
+        type: 'Feature',
+        properties: {
+          id: `${e.source}-${e.destination}-${e.type}`,
+          type: e.type,
+          status,
+          weight: `${e.weight.toFixed(0)}m`,
         },
-      };
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [src.longitude, src.latitude],
+            [dst.longitude, dst.latitude],
+          ],
+        },
+      });
+
+      labelFeatures.push({
+        type: 'Feature',
+        properties: {
+          status,
+          weight: `${e.weight.toFixed(0)}m`,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [(src.longitude + dst.longitude) / 2, (src.latitude + dst.latitude) / 2],
+        },
+      });
     });
 
-    // Map workspace edges to React Flow edges
-    const mappedEdges: Edge[] = wsEdges.map((e) => {
-      const isPath = pathSet.has(e.source) && pathSet.has(e.destination);
-      // Determine if this edge is active in current step
-      const isActive = (activeEdgeSrc === e.source && activeEdgeDest === e.destination) ||
-                       (activeEdgeSrc === e.destination && activeEdgeDest === e.source);
-      
-      // Determine traversal direction for the animation. If it's part of the final path, use the path's direction.
-      let isReversed: boolean;
-      if (isPath) {
-        const sourceIdx = finalPath.indexOf(e.source);
-        const destIdx = finalPath.indexOf(e.destination);
-        isReversed = sourceIdx > destIdx;
+    return {
+      lines: { type: 'FeatureCollection', features } as GeoJSON.FeatureCollection,
+      labels: { type: 'FeatureCollection', features: labelFeatures } as GeoJSON.FeatureCollection,
+    };
+  }, [wsNodes, wsEdges, graphOverlayState, activeEdgeSrc, activeEdgeDest]);
+
+  // Add/refresh custom GeoJSON route layers onto the MapLibre map
+  const syncGraphLayers = useCallback(
+    (map: maplibregl.Map) => {
+      const { lines, labels } = buildEdgeGeoJSON();
+
+      // Edges source
+      const existingLines = map.getSource('city-edges') as maplibregl.GeoJSONSource | undefined;
+      if (existingLines) {
+        existingLines.setData(lines);
       } else {
-        isReversed = activeEdgeSrc === e.destination && activeEdgeDest === e.source;
-      }
+        map.addSource('city-edges', { type: 'geojson', data: lines });
 
-      let edgeColor = '#94a3b8'; // Slate-400
-      let edgeWidth = 1.5;
-      let animated = false;
-
-      let className = '';
-      if (isPath) {
-        edgeColor = '#10b981'; // Emerald-500
-        edgeWidth = 3;
-        animated = true;
-        className = 'animate-edge-path';
-      } else if (isActive) {
-        edgeColor = '#3b82f6'; // Blue-500
-        edgeWidth = 3;
-        animated = true;
-        className = 'animate-edge-active';
-      } else if (visitedSet.has(e.source) && visitedSet.has(e.destination)) {
-        edgeColor = '#818cf8'; // Indigo-400
-        edgeWidth = 2;
-      }
-
-      return {
-        id: `${e.source}-${e.destination}-${e.type}`,
-        source: e.source,
-        target: e.destination,
-        label: `${e.weight.toFixed(1)}m`,
-        type: 'animatedPath',
-        data: { isActive, isReversed, isPath },
-        animated,
-        className,
-        style: {
-          stroke: edgeColor,
-          strokeWidth: edgeWidth,
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: edgeColor,
-          width: 10,
-          height: 10,
-        },
-      };
-    });
-
-    setRfNodes(mappedNodes);
-    setRfEdges(mappedEdges);
-  }, [wsNodes, wsEdges, isRunning, steps, currentStepIndex, finalPath, setRfNodes, setRfEdges, activeStep]);
-
-  // Handle node drag stop: Update GPS coordinate in DB
-  const onNodeDragStop = useCallback(
-    (_event: React.MouseEvent, node: Node) => {
-      if (!activeCityId) return;
-      const originalNode = wsNodes.find((n) => n.id === node.id);
-      if (!originalNode) return;
-
-      const { lat, lng } = xyToLatLng(node.position.x, node.position.y);
-      dispatch(
-        addNodeDb({
-          cityId: activeCityId,
-          node: {
-            ...originalNode,
-            latitude: lat,
-            longitude: lng,
+        // Base idle infrastructure links
+        map.addLayer({
+          id: 'edges-idle',
+          type: 'line',
+          source: 'city-edges',
+          filter: ['==', ['get', 'status'], 'idle'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': [
+              'match',
+              ['get', 'type'],
+              'power_line',
+              '#E5B860',
+              'water_pipe',
+              '#5FA8BA',
+              'railway',
+              '#7FB8A0',
+              '#FFFFFF',
+            ],
+            'line-width': 2.2,
+            'line-opacity': 0.65,
+            'line-dasharray': [2, 1.5],
           },
-        })
-      );
+        });
+
+        // Visited edges during traversal
+        map.addLayer({
+          id: 'edges-visited',
+          type: 'line',
+          source: 'city-edges',
+          filter: ['==', ['get', 'status'], 'visited'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#F2C97D',
+            'line-width': 3.2,
+            'line-opacity': 0.85,
+          },
+        });
+
+        // Active scanning edge glow casing (Iris-Plum, no orange)
+        map.addLayer({
+          id: 'edges-active-glow',
+          type: 'line',
+          source: 'city-edges',
+          filter: ['==', ['get', 'status'], 'active'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#7668A6',
+            'line-width': 12,
+            'line-opacity': 0.4,
+            'line-blur': 4,
+          },
+        });
+
+        map.addLayer({
+          id: 'edges-active',
+          type: 'line',
+          source: 'city-edges',
+          filter: ['==', ['get', 'status'], 'active'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#A89AD6',
+            'line-width': 4.5,
+            'line-opacity': 1,
+          },
+        });
+
+        // Final optimal shortest path glow + crisp core
+        map.addLayer({
+          id: 'edges-path-glow',
+          type: 'line',
+          source: 'city-edges',
+          filter: ['==', ['get', 'status'], 'path'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#10B981',
+            'line-width': 14,
+            'line-opacity': 0.38,
+            'line-blur': 5,
+          },
+        });
+
+        map.addLayer({
+          id: 'edges-path',
+          type: 'line',
+          source: 'city-edges',
+          filter: ['==', ['get', 'status'], 'path'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#34D399',
+            'line-width': 5.2,
+            'line-opacity': 1,
+          },
+        });
+      }
+
+      // Distance labels source
+      const existingLabels = map.getSource('city-edge-labels') as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      if (existingLabels) {
+        existingLabels.setData(labels);
+      } else {
+        map.addSource('city-edge-labels', { type: 'geojson', data: labels });
+        map.addLayer({
+          id: 'edge-weight-labels',
+          type: 'symbol',
+          source: 'city-edge-labels',
+          layout: {
+            'text-field': ['get', 'weight'],
+            'text-size': 10,
+            'text-allow-overlap': false,
+          },
+          paint: {
+            'text-color': [
+              'match',
+              ['get', 'status'],
+              'path',
+              '#ECFDF5',
+              'active',
+              '#FFF3EE',
+              '#F5F1EB',
+            ],
+            'text-halo-color': [
+              'match',
+              ['get', 'status'],
+              'path',
+              '#047857',
+              'active',
+              '#4A3C78',
+              'rgba(18, 16, 14, 0.85)',
+            ],
+            'text-halo-width': 2.5,
+          },
+        });
+      }
+
+      // Animated traveling light dot source on the final path
+      if (!map.getSource('path-beacon')) {
+        map.addSource('path-beacon', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        });
+        map.addLayer({
+          id: 'path-beacon-halo',
+          type: 'circle',
+          source: 'path-beacon',
+          paint: {
+            'circle-radius': 10,
+            'circle-color': '#34D399',
+            'circle-opacity': 0.35,
+            'circle-blur': 0.6,
+          },
+        });
+        map.addLayer({
+          id: 'path-beacon-core',
+          type: 'circle',
+          source: 'path-beacon',
+          paint: {
+            'circle-radius': 4.5,
+            'circle-color': '#FFFFFF',
+            'circle-stroke-width': 2,
+            'circle-stroke-color': '#10B981',
+          },
+        });
+      }
     },
-    [activeCityId, wsNodes, dispatch]
+    [buildEdgeGeoJSON]
   );
 
-  // Custom function for A* heuristic
-  const distanceHeuristic = (n1: { latitude: number; longitude: number }, n2: { latitude: number; longitude: number }) => {
-    const dx = n1.latitude - n2.latitude;
-    const dy = n1.longitude - n2.longitude;
-    return Math.sqrt(dx * dx + dy * dy) * 111000;
+  // Initialize MapLibre 3D map once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: getMapStyle('satellite', isDark),
+      center: [-74.0035, 40.7175],
+      zoom: 15.2,
+      pitch: 52,
+      bearing: -18,
+      canvasContextAttributes: { antialias: true },
+      maxPitch: 78,
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+
+    map.on('style.load', () => {
+      styleReadyRef.current = true;
+      try {
+        syncGraphLayers(map);
+      } catch (err) {
+        console.warn('Layer sync deferred:', err);
+      }
+    });
+
+    map.on('idle', () => {
+      if (styleReadyRef.current && !map.getSource('city-edges')) {
+        try {
+          syncGraphLayers(map);
+        } catch {
+          // Wait for next idle tick
+        }
+      }
+    });
+
+    mapRef.current = map;
+
+    return () => {
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      markersRef.current.forEach((m) => m.remove());
+      markersRef.current.clear();
+      map.remove();
+      mapRef.current = null;
+      styleReadyRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Switch map layer style cleanly without losing graph layers
+  const prevStyleKeyRef = useRef(`${layerMode}-${isDark}`);
+  useEffect(() => {
+    const map = mapRef.current;
+    const key = `${layerMode}-${isDark}`;
+    if (!map || key === prevStyleKeyRef.current) return;
+    prevStyleKeyRef.current = key;
+    styleReadyRef.current = false;
+    map.setStyle(getMapStyle(layerMode, isDark));
+  }, [layerMode, isDark]);
+
+  // Smoothly fly camera between 3D pitched view & 2D top-down view
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.easeTo({
+      pitch: is3D ? 55 : 0,
+      bearing: is3D ? -18 : 0,
+      duration: 850,
+    });
+  }, [is3D]);
+
+  // Sync GeoJSON edges whenever graph or algorithm step updates
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    syncGraphLayers(map);
+  }, [syncGraphLayers, wsNodes, wsEdges, graphOverlayState, activeEdgeSrc, activeEdgeDest]);
+
+  // Fly to fit city nodes whenever active city changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || wsNodes.length === 0) return;
+    if (lastFittedCityRef.current === activeCityId) return;
+    lastFittedCityRef.current = activeCityId;
+
+    const bounds = new maplibregl.LngLatBounds();
+    wsNodes.forEach((n) => bounds.extend([n.longitude, n.latitude]));
+    map.fitBounds(bounds, {
+      padding: { top: 100, bottom: 130, left: 380, right: 100 },
+      pitch: is3D ? 52 : 0,
+      bearing: is3D ? -18 : 0,
+      duration: 1200,
+      maxZoom: 16.5,
+    });
+  }, [activeCityId, wsNodes, is3D]);
+
+  // Animate glowing beacon traveling along the final shortest path
+  useEffect(() => {
+    const map = mapRef.current;
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+
+    if (!map || finalPath.length < 2) {
+      const src = map?.getSource('path-beacon') as maplibregl.GeoJSONSource | undefined;
+      if (src) src.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+
+    const nodeMap = new Map(wsNodes.map((n) => [n.id, n]));
+    const coords = finalPath
+      .map((id) => nodeMap.get(id))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n))
+      .map((n) => [n.longitude, n.latitude] as [number, number]);
+
+    if (coords.length < 2) return;
+
+    const startTime = performance.now();
+    const loopDuration = 3200; // ms per full route glide
+
+    const tick = (now: number) => {
+      const src = map.getSource('path-beacon') as maplibregl.GeoJSONSource | undefined;
+      if (src && styleReadyRef.current) {
+        const t = ((now - startTime) % loopDuration) / loopDuration;
+        const scaled = t * (coords.length - 1);
+        const segIdx = Math.min(coords.length - 2, Math.floor(scaled));
+        const localT = scaled - segIdx;
+        const [x1, y1] = coords[segIdx];
+        const [x2, y2] = coords[segIdx + 1];
+        src.setData({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: {},
+              geometry: {
+                type: 'Point',
+                coordinates: [x1 + (x2 - x1) * localT, y1 + (y2 - y1) * localT],
+              },
+            },
+          ],
+        });
+      }
+      animFrameRef.current = requestAnimationFrame(tick);
+    };
+
+    animFrameRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    };
+  }, [finalPath, wsNodes]);
+
+  // Sync draggable HTML landmark markers pinned to exact GPS coordinates
+  const handleNodeClickRef = useRef<(id: string) => void>(() => {});
+  handleNodeClickRef.current = (id: string) => {
+    dispatch(selectNode(id));
+    if (!startNode) {
+      dispatch(setStartNode(id));
+    } else if (startNode && !endNode && startNode !== id) {
+      dispatch(setEndNode(id));
+    }
   };
 
-  // Handle drawing connections to create new edges
-  const onConnect = useCallback(
-    (connection: Connection) => {
-      if (!activeCityId || !connection.source || !connection.target) return;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
 
-      const srcNode = wsNodes.find((n) => n.id === connection.source);
-      const destNode = wsNodes.find((n) => n.id === connection.target);
-
-      if (!srcNode || !destNode) return;
-
-      // Automatically calculate weight as the physical distance in meters (approx)
-      const dist = distanceHeuristic(srcNode, destNode);
-
-      dispatch(
-        addEdgeDb({
-          cityId: activeCityId,
-          edge: {
-            id: '',
-            source: connection.source,
-            destination: connection.target,
-            weight: dist,
-            type: 'road', // Default type
-          },
-        })
-      );
-    },
-    [activeCityId, wsNodes, dispatch]
-  );
-
-
-
-  const onNodeClick = useCallback(
-    (_event: React.MouseEvent, node: Node) => {
-      dispatch(selectNode(node.id));
-      dispatch(selectEdge(null));
-
-      // Quick hotkeys: Set start/end node for simulator on node selection
-      if (!startNode) {
-        dispatch(setStartNode(node.id));
-      } else if (startNode && !endNode && startNode !== node.id) {
-        dispatch(setEndNode(node.id));
+    const currentIds = new Set(wsNodes.map((n) => n.id));
+    // Remove stale markers
+    markersRef.current.forEach((marker, id) => {
+      if (!currentIds.has(id)) {
+        marker.remove();
+        markersRef.current.delete(id);
       }
-    },
-    [dispatch, startNode, endNode]
-  );
+    });
 
-  const onEdgeClick = useCallback(
-    (_event: React.MouseEvent, edge: Edge) => {
-      dispatch(selectEdge(edge.id));
-      dispatch(selectNode(null));
-    },
-    [dispatch]
-  );
+    wsNodes.forEach((n) => {
+      const vis = getFacilityVisual(n.type);
+      const isStart = startNode === n.id;
+      const isEnd = endNode === n.id;
+      const isPath = graphOverlayState.pathSet.has(n.id);
+      const isActive = graphOverlayState.activeNodeId === n.id;
+      const isSelected = selectedNodeId === n.id;
 
-  const onPaneClick = useCallback(() => {
-    dispatch(selectNode(null));
-    dispatch(selectEdge(null));
-  }, [dispatch]);
+      const ringStyle = isStart
+        ? 'box-shadow: 0 0 0 3px #5F8D7E, 0 12px 26px rgba(95,141,126,0.55);'
+        : isEnd
+        ? 'box-shadow: 0 0 0 3px #7668A6, 0 12px 26px rgba(118,104,166,0.55);'
+        : isPath
+        ? 'box-shadow: 0 0 0 3px #34D399, 0 12px 26px rgba(16,185,129,0.55);'
+        : isActive
+        ? 'box-shadow: 0 0 0 3px #A89AD6, 0 12px 26px rgba(118,104,166,0.65);'
+        : isSelected
+        ? 'box-shadow: 0 0 0 3px #4E8A78, 0 10px 24px rgba(0,0,0,0.5);'
+        : 'box-shadow: 0 10px 24px rgba(0,0,0,0.45);';
 
-  // Handle Delete key to remove elements
+      const flagHtml = isStart
+        ? `<span style="position:absolute;top:-11px;left:10px;background:#4E8A78;color:#fff;font-size:8px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;padding:2px 6px;border-radius:999px;box-shadow:0 3px 8px rgba(0,0,0,0.35);">Start</span>`
+        : isEnd
+        ? `<span style="position:absolute;top:-11px;left:10px;background:#7668A6;color:#fff;font-size:8px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;padding:2px 6px;border-radius:999px;box-shadow:0 3px 8px rgba(0,0,0,0.35);">Target</span>`
+        : '';
+
+      const pulseHtml =
+        isStart || isEnd || isActive
+          ? `<span class="map-pin-pulse-ring" style="position:absolute;left:50%;top:50%;width:44px;height:44px;border-radius:999px;background:${
+              isEnd || isActive ? '#7668A6' : '#4E8A78'
+            };pointer-events:none;z-index:0;"></span>`
+          : '';
+
+      const html = `
+        <div style="position:relative;display:flex;flex-direction:column;align-items:center;cursor:pointer;user-select:none;">
+          ${pulseHtml}
+          <div style="position:relative;z-index:2;display:flex;align-items:center;gap:7px;padding:4px 10px 4px 5px;border-radius:14px;background:rgba(24,22,19,0.92);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(10px);${ringStyle}transition:transform 0.2s cubic-bezier(0.22,1,0.36,1);">
+            ${flagHtml}
+            <div style="width:26px;height:26px;border-radius:9px;background:${vis.bg};border:1px solid ${vis.border};color:${vis.color};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+              ${vis.svg}
+            </div>
+            <div style="display:flex;flex-direction:column;line-height:1.15;">
+              <span style="font-family:'Plus Jakarta Sans',sans-serif;font-size:11px;font-weight:700;color:#FAF7F2;white-space:nowrap;">${n.name}</span>
+              <span style="font-family:'Space Mono',monospace;font-size:8.5px;color:#B8B2A8;text-transform:uppercase;">${n.id} · ${n.type.replace(/_/g, ' ')}</span>
+            </div>
+          </div>
+          <div style="width:2px;height:12px;background:${vis.dot};border-radius:999px;opacity:0.9;"></div>
+          <div style="width:9px;height:9px;border-radius:999px;background:${vis.dot};border:2px solid #FFFFFF;box-shadow:0 2px 8px rgba(0,0,0,0.6);"></div>
+        </div>
+      `;
+
+      let marker = markersRef.current.get(n.id);
+      if (marker) {
+        marker.setLngLat([n.longitude, n.latitude]);
+        marker.getElement().innerHTML = html;
+      } else {
+        const el = document.createElement('div');
+        el.innerHTML = html;
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handleNodeClickRef.current(n.id);
+        });
+
+        marker = new maplibregl.Marker({ element: el, anchor: 'bottom', draggable: true })
+          .setLngLat([n.longitude, n.latitude])
+          .addTo(map);
+
+        marker.on('dragend', () => {
+          if (!activeCityId || !marker) return;
+          const pos = marker.getLngLat();
+          dispatch(
+            addNodeDb({
+              cityId: activeCityId,
+              node: { ...n, latitude: pos.lat, longitude: pos.lng },
+            })
+          );
+        });
+
+        markersRef.current.set(n.id, marker);
+      }
+    });
+  }, [wsNodes, startNode, endNode, graphOverlayState, selectedNodeId, activeCityId, dispatch]);
+
+  // Delete key support for removing selected node
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        // Prevent deleting if user is typing in input boxes
         if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) return;
-
         if (activeCityId && selectedNodeId) {
           dispatch(deleteNodeDb({ cityId: activeCityId, nodeId: selectedNodeId }));
         }
@@ -366,48 +817,76 @@ export const GraphWorkspace: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeCityId, selectedNodeId, dispatch]);
 
-  const isFlowPanelOpen = isRunning && steps.length > 0;
-
   return (
-    <div className="w-full h-full relative bg-slate-50 dark:bg-dark-950">
-      <ReactFlow
-        nodes={rfNodes}
-        edges={rfEdges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onNodeDragStop={onNodeDragStop}
-        onConnect={onConnect}
-        onNodeClick={onNodeClick}
-        onEdgeClick={onEdgeClick}
-        onPaneClick={onPaneClick}
-        fitView
+    <div className="w-full h-full relative overflow-hidden bg-[#121614]">
+      {/* Real WebGL 3D Satellite Map Container */}
+      <div ref={mapContainerRef} className="w-full h-full" />
+
+      {/* Top-Center Floating Cartographic Pill: City Name + Layer Switch + 2D/3D Toggle */}
+      <motion.div
+        initial={{ y: -16, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+        className="fixed top-5 left-1/2 -translate-x-1/2 z-30 pl-4 pr-2 py-1.5 rounded-full bg-[#181512]/88 border border-white/15 backdrop-blur-xl shadow-[0_16px_38px_-12px_rgba(0,0,0,0.6)] flex items-center gap-2.5 flex-wrap justify-center max-w-[90vw]"
       >
-        <Background gap={24} size={1} color="#38bdf8" className="opacity-30 dark:opacity-[0.06]" />
-        <Controls
-          position="top-right"
-          className={`!top-4 transition-all duration-300 ${
-            isFlowPanelOpen ? '!right-[416px]' : '!right-4'
-          } bg-white/70 dark:bg-dark-900/40 border border-slate-200/40 dark:border-white/5 text-slate-800 dark:text-slate-100 rounded-xl shadow-xl backdrop-blur-md`}
-        />
-        <MiniMap
-          position="bottom-right"
-          nodeColor={(node) => {
-            if (node.data?.isPath) return '#10b981';
-            if (node.data?.isActive) return '#0ea5e9';
-            if (node.data?.isVisited) return '#818cf8';
-            return '#cbd5e1';
-          }}
-          maskColor="rgba(0, 0, 0, 0.2)"
-          className={`glass-panel border-slate-200/40 dark:border-white/5 !bottom-28 transition-all duration-300 ${
-            isFlowPanelOpen ? '!right-[416px]' : '!right-4'
-          } rounded-2xl shadow-xl`}
-        />
-      </ReactFlow>
+        {activeCityName && (
+          <>
+            <span className="font-display font-bold text-[15px] tracking-tight text-[#FAF7F2] leading-none">
+              {activeCityName}
+            </span>
+            <span className="h-3.5 w-px bg-white/15" />
+          </>
+        )}
+
+        {/* Map Layer Switcher */}
+        <div className="flex items-center gap-0.5 bg-white/7 p-0.5 rounded-full">
+          {(
+            [
+              { id: 'satellite', label: 'Satellite' },
+              { id: 'hybrid3d', label: '3D City' },
+              { id: 'streets', label: 'Streets' },
+            ] as const
+          ).map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => setLayerMode(mode.id)}
+              className={`relative px-3 py-1 rounded-full text-[10px] font-bold tracking-wide transition-colors cursor-pointer ${
+                layerMode === mode.id ? 'text-[#FFF8F4]' : 'text-stone-300/75 hover:text-white'
+              }`}
+            >
+              {layerMode === mode.id && (
+                <motion.span
+                  layoutId="mapLayerPill"
+                  className="absolute inset-0 rounded-full bg-[#4E8A78] shadow-sm"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                />
+              )}
+              <span className="relative z-10">{mode.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <span className="h-3.5 w-px bg-white/15" />
+
+        {/* 2D / 3D Camera Tilt Button */}
+        <button
+          type="button"
+          onClick={() => setIs3D((prev) => !prev)}
+          className={`px-3 py-1 rounded-full text-[10px] font-mono font-bold transition cursor-pointer ${
+            is3D
+              ? 'bg-[#5F8D7E] text-[#FAF7F2] shadow-sm'
+              : 'bg-white/10 text-stone-300 hover:text-white'
+          }`}
+          title="Toggle 3D camera pitch"
+        >
+          {is3D ? '3D Tilt' : '2D Flat'}
+        </button>
+      </motion.div>
+
       <CanvasLegend />
 
-      {/* Professional Computing Scanner HUD (non-obstructive) */}
+      {/* Computing Scanner HUD */}
       <AnimatePresence>
         {isComputing && (
           <motion.div
@@ -416,29 +895,24 @@ export const GraphWorkspace: React.FC = () => {
             exit={{ opacity: 0 }}
             className="absolute inset-0 z-30 flex flex-col items-center pointer-events-none select-none"
           >
-            {/* Elegant Scanner Sweep Line moving across the graph */}
-            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-brand-500 to-transparent shadow-[0_0_20px_rgba(59,130,246,1)] animate-scan" />
-
-            {/* Floating Top Pill HUD */}
+            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-[#4E8A78] to-transparent shadow-[0_0_20px_rgba(78,138,120,0.9)] animate-scan" />
             <motion.div
               initial={{ y: -50, opacity: 0 }}
-              animate={{ y: 24, opacity: 1 }}
+              animate={{ y: 74, opacity: 1 }}
               exit={{ y: -50, opacity: 0 }}
               transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-              className="clay-panel px-6 py-3 flex items-center gap-4"
+              className="px-6 py-3 rounded-full bg-[#181512]/90 border border-white/15 backdrop-blur-xl shadow-2xl flex items-center gap-4"
             >
-              {/* Spinning processor indicator */}
               <div className="relative w-6 h-6 flex items-center justify-center">
-                <div className="absolute inset-0 rounded-full border-2 border-brand-500/30 border-t-brand-500 animate-spin" />
-                <Cpu className="w-3.5 h-3.5 text-brand-500" />
+                <div className="absolute inset-0 rounded-full border-2 border-[#4E8A78]/30 border-t-[#7CB8A5] animate-spin" />
+                <Cpu className="w-3.5 h-3.5 text-[#A8D5C7]" />
               </div>
-
               <div className="flex flex-col">
-                <h3 className="text-[11px] font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-500 animate-ping" /> C++ Compute Engine Active
+                <h3 className="text-[11px] font-bold text-[#FAF7F2] flex items-center gap-1.5">
+                  C++ Compute Engine Active
                 </h3>
-                <p className="text-[9px] font-medium text-slate-500">
-                  Executing {algorithm.toUpperCase()} algorithm...
+                <p className="text-[9px] font-mono text-stone-400">
+                  Executing {algorithm.toUpperCase()} on live GPS graph...
                 </p>
               </div>
             </motion.div>
