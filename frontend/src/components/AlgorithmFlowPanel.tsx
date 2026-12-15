@@ -456,7 +456,7 @@ export const AlgorithmFlowPanel: React.FC = () => {
         {isRunning && !isPaused ? (
           <button
             onClick={() => dispatch(pauseSimulation())}
-            className="flex-1 py-2 rounded-xl bg-amber-500 text-white text-[10px] font-extrabold uppercase tracking-wider hover:bg-amber-600 cursor-pointer flex items-center justify-center gap-1 shadow-sm"
+            className="flex-1 py-2 rounded-xl bg-[#7668A6] text-white text-[10px] font-extrabold uppercase tracking-wider hover:bg-[#61548C] cursor-pointer flex items-center justify-center gap-1 shadow-sm"
           >
             <Pause className="w-3.5 h-3.5 fill-white" /> Pause
           </button>
